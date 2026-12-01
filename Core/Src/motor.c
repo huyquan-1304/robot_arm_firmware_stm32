@@ -93,6 +93,8 @@ static float kff  = MOT_KFF_DEFAULT;
 static float kp   = MOT_KP_DEFAULT;
 static float ki   = MOT_KI_DEFAULT;
 static float kpos = MOT_KPOS_DEFAULT;
+/* Bu ma sat tinh tung banh, % PWM (thu tu FL, FR, RL, RR). Chinh bang lenh "m tinh" */
+static float dstat[MOT_COUNT] = { MOT_DSTATIC_FL, MOT_DSTATIC_FR, MOT_DSTATIC_RL, MOT_DSTATIC_RR };
 
 static volatile uint8_t started = 0;
 
@@ -254,11 +256,18 @@ static HAL_StatusTypeDef mke_read(uint8_t addr, uint8_t mode, uint32_t *val)
     return HAL_OK;
 }
 
-/* PID toc do -> duty %. Chong bao hoa tich phan */
+/* PID toc do -> duty %. Chong bao hoa tich phan.
+ * Bu truoc = kff * v + bu ma sat tinh theo chieu lenh (giam dan ve 0 khi |v| < MOT_DSTATIC_RAMP_RPM) */
 static float vel_ctrl(mot_t *m, float v_target)
 {
     float e   = v_target - m->rpm;
     float ff  = kff * v_target;
+    float ds  = dstat[m - mt];
+    if (ds > 0.0f && v_target != 0.0f) {
+        float k = absf(v_target) / MOT_DSTATIC_RAMP_RPM;
+        if (k > 1.0f) k = 1.0f;
+        ff += ((v_target > 0.0f) ? ds : -ds) * k;
+    }
     float in2 = m->integ + e * DT_S;
     float u2  = ff + kp * e + ki * in2;
     if (!((u2 > 100.0f && e > 0.0f) || (u2 < -100.0f && e < 0.0f))) m->integ = in2;
@@ -603,6 +612,70 @@ static void show_pid(void)
     printf(" | kpos "); pf1(kpos); printf("   (don vi %% PWM / RPM)\r\n");
 }
 
+static void show_dstat(void)
+{
+    printf("Bu ma sat tinh (%% PWM): ");
+    for (int i = 0; i < MOT_COUNT; i++) { printf("%s ", mt[i].name); pf1(dstat[i]); printf("  "); }
+    printf("\r\n");
+}
+
+/* Tang PWM tung buoc 0.5 % (moi buoc 150 ms) den khi banh quay > 1.5 RPM. Tra ve % PWM,
+ * -1 = nguoi dung bam phim dung, -2 = toi MOT_DSTATIC_MEAS_MAX ma chua quay */
+static float meas_breakaway(mot_t *m, float sgn)
+{
+    for (float p = 0.0f; p <= MOT_DSTATIC_MEAS_MAX; p += 0.5f) {
+        __disable_irq();
+        m->duty_cmd = sgn * p; m->mode = MODE_PWM; m->ms_left = 500u; m->done = 1;
+        __enable_irq();
+        uint32_t t0 = HAL_GetTick();
+        while ((HAL_GetTick() - t0) < 150u) {
+            link_task(); motor_task();
+            if (link_any_key()) { stop_one(m); return -1.0f; }
+        }
+        if (absf(m->rpm) > 1.5f) { stop_one(m); return p; }
+    }
+    stop_one(m);
+    return -2.0f;
+}
+
+static void wait_ms(uint32_t ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    while ((HAL_GetTick() - t0) < ms) { link_task(); motor_task(); }
+}
+
+/* "m tinh do": do PWM vua du lam tung banh bat dau quay, 2 chieu. De xe TREN SAN (co tai that).
+ * Bu de xuat = 80 % trung binh 2 chieu (ma sat dong nho hon ma sat tinh, bu du 100 % de bi giat) */
+static void dstat_measure(void)
+{
+    mot_stop_all();
+    printf("Do ma sat tinh 4 banh, moi banh 2 chieu. Xe DAT TREN SAN. Bam phim bat ky de dung.\r\n");
+    float sug[MOT_COUNT];
+    for (int i = 0; i < MOT_COUNT; i++) {
+        mot_t *m = &mt[i];
+        if (m->fault) { printf("  %s dang loi, bo qua\r\n", m->name); sug[i] = dstat[i]; continue; }
+        wait_ms(400u);
+        float f = meas_breakaway(m, +1.0f);
+        if (f == -1.0f) { printf("Da dung\r\n"); return; }
+        wait_ms(400u);
+        float b = meas_breakaway(m, -1.0f);
+        if (b == -1.0f) { printf("Da dung\r\n"); return; }
+        printf("  %s: toi ", m->name);
+        if (f < 0.0f) printf(">40"); else pf1(f);
+        printf(" %% | lui ");
+        if (b < 0.0f) printf(">40"); else pf1(b);
+        printf(" %%");
+        if (f < 0.0f || b < 0.0f) { printf("  (khong quay, kiem tra banh)\r\n"); sug[i] = dstat[i]; continue; }
+        sug[i] = 0.8f * 0.5f * (f + b);
+        printf("  -> de xuat "); pf1(sug[i]); printf(" %%\r\n");
+    }
+    for (int i = 0; i < MOT_COUNT; i++) dstat[i] = sug[i];
+    printf("Da AP DUNG (mat khi reset). De giu lau dai, sua motor.h:\r\n");
+    for (int i = 0; i < MOT_COUNT; i++) {
+        printf("  #define MOT_DSTATIC_%s       ", mt[i].name); pf1(dstat[i]); printf("f\r\n");
+    }
+}
+
 /* Quet bus I2C, in dia chi co tra loi */
 static void i2c_scan(void)
 {
@@ -672,6 +745,9 @@ void motor_print_help(void)
     printf("  m <banh> daoe      dao chieu ENCODER (lan toi ma so xung giam)\r\n");
     printf("  m <banh> c / m c   xoa loi ket truc\r\n");
     printf("  m pid [kp ki [kff [kpos]]]  xem / dat PID\r\n");
+    printf("  m tinh             xem bu ma sat tinh 4 banh (%% PWM)\r\n");
+    printf("  m tinh do          TU DO ma sat tinh 4 banh va ap dung. Xe DAT TREN SAN\r\n");
+    printf("  m tinh <fl> <fr> <rl> <rr>   dat bu ma sat tinh (%% PWM, 0 = tat)\r\n");
     printf("  m <banh> x / m x   dung 1 banh / DUNG CA 4\r\n");
 }
 
@@ -703,6 +779,16 @@ void motor_cmd(int argc, char **argv)
     if (!strcmp(a, "x"))    { mot_stop_all(); printf("Da dung ca 4 banh\r\n"); return; }
     if (!strcmp(a, "z"))    { for (int i = 0; i < MOT_COUNT; i++) mot_zero((mot_id_t)i); printf("Vi tri 4 banh = 0\r\n"); return; }
     if (!strcmp(a, "c"))    { for (int i = 0; i < MOT_COUNT; i++) mt[i].fault = 0; printf("Da xoa loi 4 banh\r\n"); return; }
+    if (!strcmp(a, "tinh")) {
+        if (b && !strcmp(b, "do")) { dstat_measure(); return; }
+        if (b && c && d && e) {
+            const char *v[4] = { b, c, d, e };
+            for (int i = 0; i < MOT_COUNT; i++) dstat[i] = clampf(strtof(v[i], NULL), 0.0f, MOT_DSTATIC_MEAS_MAX);
+            for (int i = 0; i < MOT_COUNT; i++) mt[i].integ = 0.0f;
+        } else if (b) { printf("Vd: m tinh 8 8 12 12   hoac   m tinh do\r\n"); return; }
+        show_dstat();
+        return;
+    }
     if (!strcmp(a, "pid")) {
         if (b && c) {
             kp = strtof(b, NULL); ki = strtof(c, NULL);
