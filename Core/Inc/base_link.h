@@ -57,7 +57,7 @@
  * Cung muc voi lenh console "xe v" (MEC_VEL_RPM_MAX) va "xe tien" (MEC_MOVE_ACC) trong mecanum.h.
  *   25 RPM = 2.62 rad/s banh = 0.105 m/s (banh 80 mm). Xoay tai cho toi da 0.46 rad/s (k = 0.229 m).
  *   30 RPM/s: tu dung yen len 25 RPM mat 0.83 s, gia toc xe 0.126 m/s2. Dung tu 0.105 m/s di them ~4 cm. */
-#define BASE_RPM_LIMIT      25.0f    /* toc do banh toi da, RPM. Tran cung cua motor.c van la MOT_RPM_MAX 40 */
+#define BASE_RPM_LIMIT      35.0f    /* toc do banh toi da, RPM. Tran cung cua motor.c van la MOT_RPM_MAX 40 */
 #define BASE_ACC_RPM_S      30.0f    /* gia toc banh toi da, RPM/s, ap cho ca tang va giam toc */
 #define BASE_COUNTS_PER_REV 7392     /* 11 xung x 4 canh x hop so 168 (motor.h) */
 
