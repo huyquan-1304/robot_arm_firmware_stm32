@@ -51,11 +51,13 @@ typedef enum { MOT_FL = 0, MOT_FR, MOT_RL, MOT_RR, MOT_COUNT } mot_id_t;
  * Ly do (01/12/2026, bag square_holo): o toc do thap (< ~3 RPM) bu truoc kff * v chi vai %,
  * khong thang duoc ma sat tinh hop so 168:1. Banh dung yen den khi tich phan du lon roi giat,
  * 2 banh sau (chiu tai nang) dung lau hon 2 banh truoc → 4 banh khong dong bo khi dung / doi huong.
- * Do bang lenh "m tinh do" (xe DAT TREN SAN), roi chep so vao day. 0 = tat (nhu ban cu). */
-#define MOT_DSTATIC_FL       13.4f
-#define MOT_DSTATIC_FR       13.8f
-#define MOT_DSTATIC_RL       15.8f
-#define MOT_DSTATIC_RR       16.2f
+ * Do bang lenh "m tinh do" (xe DAT TREN SAN), roi chep so vao day. 0 = tat (nhu ban cu).
+ * 09/12/2026 gan tay len xe: do lai (cu 13.4 13.8 15.8 16.2). Tai don ve phia truoc. Di 1 m roi lui ve
+ * lech trai 3 mm (so cu 7 den 10 mm). RR lech 2 chieu: toi 13.5, lui 17.5 %. */
+#define MOT_DSTATIC_FL       13.8f
+#define MOT_DSTATIC_FR       14.4f
+#define MOT_DSTATIC_RL       13.0f
+#define MOT_DSTATIC_RR       12.4f
 #define MOT_DSTATIC_RAMP_RPM 1.0f    /* lenh nho hon muc nay: giam dan phan bu ve 0, tranh rung quanh 0 */
 #define MOT_DSTATIC_MEAS_MAX 40.0f   /* "m tinh do": PWM toi da khi do, % */
 

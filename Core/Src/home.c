@@ -35,8 +35,9 @@ static const home_cfg_t cfg[JOINT_COUNT] = {
     /* home_x10 = -dir * band / 2: mep gan cach giua vung kim loai nua be rong (so do hcal 2026-10-24) */
     /* en dir cw  home_x10 band rpm fast slow travel rev */
     {  1, +1,  0,    -33,   66,  16,  80,  30,  400,  400 },   /* khop 1: tim 8 do/s   */
-    {  1, -1,  0,     27,   53,  14,  30,  20,  500,  100 },   /* khop 2: tim 3 do/s   */
-    {  1, +1,  0,    -33,   66,  19,  80,  30,  500,  300 },   /* khop 3: tim 8 do/s   */
+    {  1, -1,  0,     15,   30,  14,  30,  20,  500,  100 },   /* khop 2: tim 3 do/s. Mau kim loai moi 09/12/2026: hcal 15/30, 14/29 */
+    {  1, -1,  0,     21,   41,  19,  80,  30,  300,   50 },   /* khop 3: tim 8 do/s. 09/12/2026: hcal 3 - 21/41, 20/40. Tim chieu goc giam
+                                                                   (chieu goc tang da va cham). travel 30 do, rev 5 do */
     {  1, +1,  0,    -50,  101,   2, 100,  50,  400,  400 },   /* khop 4: tim 10 do/s  */
 };
 
