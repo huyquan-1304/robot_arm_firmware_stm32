@@ -36,10 +36,12 @@ extern UART_HandleTypeDef huart1;   /* do CubeMX tao trong main.c */
 #define T_CMD_PING     0x05u
 #define T_CMD_HOME     0x06u
 #define T_CMD_WRIST    0x07u   /* khop 5: int16 goc 0.1 do (little endian), gui khi goc thay doi */
+#define T_CMD_MOVE     0x08u   /* buoc lon driver tu chay: T u16 ms | ta u16 ms | 4 x i32 (0.1 do), 12/12/2026 */
 #define T_STATE        0x81u
 
 #define LEN_CMD_JOINT  20u
 #define LEN_CMD_WRIST  2u
+#define LEN_CMD_MOVE   20u
 #define LEN_STATE      23u
 #define MAX_PAYLOAD    32u
 
@@ -90,6 +92,32 @@ static uint8_t  flag_rr = 0;           /* doc co ket truc lan luot 1 khop moi ch
 #define ROS_CAN_FAIL_LIMIT 3u
 static uint8_t  can_fail_streak = 0;
 
+/* ===================== BUOC LON DRIVER TU CHAY (CMD_MOVE, 12/12/2026) =====================
+ * Pi gui goc dich + T + ta mot lan. STM32 goi joint_move_timed: 4 driver tu chay hinh thang, cung toi noi.
+ * Trong luc chay (bit MOVING) va sau khi toi (cho bat lai):
+ *   - CMD_JOINT KHONG duoc dua xuong driver (lenh tung diem cua Pi bi tre ~0.1..0.2 s, chi gay lech),
+ *     nhung van tinh la con song (watchdog) va van dieu khien servo kep.
+ *   - CMD_PING cung tinh la con song (bridge gui PING khi lenh cua no lech vi tri thuc).
+ *   - Watchdog 200 ms KHONG ap dung trong luc chay (Pi khung khong lam tay dung giua chung).
+ * Toi noi (4 khop lech dich <= ROS_MOVE_ARRIVE_X10) thi het MOVING. Sau do CHI quay lai bam CMD_JOINT
+ * khi lenh Pi gui da trung dich (<= ROS_MOVE_RESUME_X10 o ca 4 khop): khong giat ve lenh cu.
+ * Qua T + ROS_MOVE_SLACK chua toi: dung tay, bao LIMIT (loi, bridge tu tat).
+ * Lenh khong hop le (chua bat, vuot goc / toc do / gia toc): khong chay, bao MOVE_REJECT (khong phai loi). */
+#define ROS_MOVE_ARRIVE_X10   5     /* 0.5 do */
+#define ROS_MOVE_STILL_X10    1     /* 0.1 do: 2 lan doc lien tiep (20 ms) lech nhau khong qua muc nay = da dung han */
+#define ROS_MOVE_RESUME_X10  10     /* 1.0 do */
+#define ROS_MOVE_SLACK_MS   800u
+static uint8_t  move_req = 0;
+static uint16_t move_T_ms = 0, move_ta_ms = 0;
+static int32_t  move_req_x10[JOINT_COUNT];
+static uint8_t  move_active = 0;       /* driver dang tu chay */
+static uint8_t  move_hold = 0;         /* da toi, cho lenh Pi trung dich */
+static int32_t  move_target[JOINT_COUNT];
+static uint32_t move_deadline = 0;
+static uint32_t move_start = 0;
+static uint32_t move_T = 0;
+static int32_t  move_prev_pos[JOINT_COUNT];
+
 static uint8_t  home_req = 0;          /* Pi vua gui CMD_HOME, chay o ros_link_task */
 static uint8_t  homing = 0;            /* dang home */
 static uint8_t  home_abort = 0;        /* Pi gui CMD_ESTOP trong luc home */
@@ -127,11 +155,18 @@ static void send_state(uint8_t loop_ms)
 }
 
 /* ===================== XU LY LENH ===================== */
+static void move_clear(void)
+{
+    move_req = move_active = move_hold = 0;
+    status &= (uint16_t)~ROS_ST_MOVING;
+}
+
 static void stop_motion(void)
 {
     joint_stop_all();     /* lenh FE: dung ngay, dong co van giu luc */
     wrist_stop();         /* khop 5 dung tai goc hien tai */
     enabled = 0;
+    move_clear();
 }
 
 /* Tra ve 1 neu co khop doc loi (giu gia tri cu cho khop do) */
@@ -188,7 +223,8 @@ static void on_enable(uint8_t on)
         joint_set_target(n, pos_x10[n - 1]);
         cmd_x10[n - 1] = pos_x10[n - 1];
     }
-    status &= (uint16_t)~(ROS_ST_WATCHDOG | ROS_ST_ESTOP | ROS_ST_LIMIT);
+    status &= (uint16_t)~(ROS_ST_WATCHDOG | ROS_ST_ESTOP | ROS_ST_LIMIT | ROS_ST_MOVE_REJECT);
+    move_clear();
     have_new_cmd  = 0;
     last_cmd_tick = HAL_GetTick();
     enabled = 1;
@@ -224,7 +260,7 @@ static void handle_frame(uint8_t type, const uint8_t *p, uint8_t len)
     if (base_link_handle(type, p, len)) return;
 
     /* Goi dau tien cua tay may: tu day moi doc vi tri 4 khop qua CAN va gui STATE tay */
-    if (!arm_used && type >= T_CMD_JOINT && type <= T_CMD_WRIST) {
+    if (!arm_used && type >= T_CMD_JOINT && type <= T_CMD_MOVE) {
         arm_used = 1;
         can_fail_streak = 0;
         note_can_cycle(read_all_positions());
@@ -254,6 +290,14 @@ static void handle_frame(uint8_t type, const uint8_t *p, uint8_t len)
     case T_CMD_HOME:
         if (!enabled && !homing) home_req = 1;   /* chay trong ros_link_task, khong chay trong bo tach khung */
         break;
+    case T_CMD_MOVE:
+        /* Chay o ros_link_task (gui CAN), o day chi ghi lai */
+        if (len != LEN_CMD_MOVE) return;
+        move_T_ms  = get_u16(&p[0]);
+        move_ta_ms = get_u16(&p[2]);
+        for (int i = 0; i < JOINT_COUNT; i++) move_req_x10[i] = get_i32(&p[4 + 4 * i]);
+        move_req = 1;
+        break;
     case T_CMD_WRIST:
         /* Chi nhan khi da home va dang enable: tranh servo nhay luc tay chua o tu the an toan */
         if (len == LEN_CMD_WRIST && enabled && !homing && !(status & ROS_ST_NOT_HOMED)) {
@@ -262,6 +306,8 @@ static void handle_frame(uint8_t type, const uint8_t *p, uint8_t len)
         }
         break;
     case T_CMD_PING:
+        if (enabled && (move_active || move_hold)) last_cmd_tick = HAL_GetTick();
+        break;
     default:
         break;
     }
@@ -387,8 +433,10 @@ void ros_link_task(void)
     /* Chua dung tay may: khong doc CAN (doc 4 khop chua cap nguon mat 4 x 50 ms moi chu ky) */
     if (!arm_used) return;
 
-    /* Watchdog: dang chay ma khong con lenh */
-    if (enabled && now - last_cmd_tick > ROS_WATCHDOG_MS) {
+    /* Watchdog: dang chay ma khong con lenh. Trong luc driver tu chay buoc lon (move_active) KHONG ap dung:
+     * dich da biet truoc, Pi khung vai tram ms khong duoc lam tay dung giua chung. Buoc lon tu bao ve bang
+     * han T + 0.8 s va bao ve ket truc. Toi noi roi ma Pi van im thi watchdog dung tay ngay. */
+    if (enabled && !move_active && now - last_cmd_tick > ROS_WATCHDOG_MS) {
         stop_motion();
         status |= ROS_ST_WATCHDOG;
     }
@@ -405,10 +453,47 @@ void ros_link_task(void)
 
     uint8_t cyc_err = 0;
 
-    /* 1. Gui diem dich moi xuong driver */
+    /* 0. Buoc lon driver tu chay */
+    if (move_req) {
+        move_req = 0;
+        if (!enabled || homing || (status & ROS_ST_NOT_HOMED)) {
+            status |= ROS_ST_MOVE_REJECT;
+        } else {
+            joint_status_t s = joint_move_timed(move_req_x10, move_T_ms, move_ta_ms);
+            if (s == JOINT_OK) {
+                for (int i = 0; i < JOINT_COUNT; i++) move_target[i] = move_req_x10[i];
+                move_active   = 1;
+                move_hold     = 0;
+                move_deadline = now + move_T_ms + ROS_MOVE_SLACK_MS;
+                move_start    = now;
+                move_T        = move_T_ms;
+                for (int i = 0; i < JOINT_COUNT; i++) move_prev_pos[i] = pos_x10[i];
+                status &= (uint16_t)~ROS_ST_MOVE_REJECT;
+                status |= ROS_ST_MOVING;
+            } else if (s == JOINT_ERR_DRIVER) {
+                stop_motion();                    /* joint_move_timed da huy cac lenh dang cho */
+                status |= ROS_ST_MOVE_REJECT;
+                cyc_err = 1;
+            } else {
+                status |= ROS_ST_MOVE_REJECT;     /* vuot goc / toc do / gia toc: khong chay gi */
+            }
+        }
+    }
+
+    /* Sau khi toi: lenh Pi da trung dich thi quay lai bam CMD_JOINT */
+    if (move_hold && have_new_cmd) {
+        uint8_t match = 1;
+        for (int i = 0; i < JOINT_COUNT; i++) {
+            int32_t e = cmd_x10[i] - move_target[i];
+            if (e > ROS_MOVE_RESUME_X10 || e < -ROS_MOVE_RESUME_X10) match = 0;
+        }
+        if (match) move_hold = 0;
+    }
+
+    /* 1. Gui diem dich moi xuong driver (khong gui khi driver dang tu chay hoac cho bat lai) */
     if (enabled && have_new_cmd) {
         have_new_cmd = 0;
-        for (uint8_t n = 1; n <= JOINT_COUNT; n++) {
+        for (uint8_t n = 1; n <= JOINT_COUNT && !move_active && !move_hold; n++) {
             joint_status_t s = joint_stream(n, cmd_x10[n - 1], dt);
             if (s == JOINT_ERR_LIMIT) {
                 status |= ROS_ST_LIMIT;           /* lenh bi bo, Pi se thay tay khong toi dich */
@@ -424,6 +509,30 @@ void ros_link_task(void)
     /* 2. Doc vi tri thuc va co ket truc (1 khop moi chu ky de tiet kiem thoi gian bus) */
     if (read_all_positions()) cyc_err = 1;
     note_can_cycle(cyc_err);
+
+    /* Buoc lon: da toi chua, qua han chua */
+    if (move_active) {
+        /* Toi noi = DUNG HAN: lech dich <= 0.5 do, da qua thoi gian T, va 2 lan doc lien tiep gan nhu khong doi.
+         * 12/12/2026: truoc chi xet lech <= 0.5 do -> bao toi khi tay con dang giam toc 0.5 do cuoi, Pi gui ngay
+         * buoc sau, driver doi dich giua luc dang hanh -> giat o moi cho chuyen cong doan (console khong bi
+         * vi go lenh sau cach vai giay). */
+        uint8_t arrived = ((now - move_start) >= move_T) ? 1u : 0u;
+        for (int i = 0; i < JOINT_COUNT; i++) {
+            int32_t e = pos_x10[i] - move_target[i];
+            int32_t m = pos_x10[i] - move_prev_pos[i];
+            if (e > ROS_MOVE_ARRIVE_X10 || e < -ROS_MOVE_ARRIVE_X10) arrived = 0;
+            if (m > ROS_MOVE_STILL_X10 || m < -ROS_MOVE_STILL_X10) arrived = 0;
+            move_prev_pos[i] = pos_x10[i];
+        }
+        if (arrived) {
+            move_active = 0;
+            move_hold   = 1;
+            status &= (uint16_t)~ROS_ST_MOVING;
+        } else if ((int32_t)(now - move_deadline) > 0) {
+            stop_motion();
+            status |= ROS_ST_LIMIT;               /* loi: bridge tat gui lenh, Pi bao that bai */
+        }
+    }
     {
         uint8_t n = (uint8_t)(flag_rr + 1u), f;
         joint_t *j = joint_get(n);

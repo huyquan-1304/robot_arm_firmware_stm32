@@ -298,6 +298,19 @@ zdt_status_t zdt_read_position(uint8_t addr, int32_t *deg_x10)   /* manual 5.5.1
     return ZDT_OK;
 }
 
+/* manual 5.5.14: gui 37 6B, tra ve 37 | dau | sai so(4) | 6B. Firmware X: sai so / 100 = do (phia dong co,
+ * giong so tren OLED). Dung de do khop co bam quy dao trong luc driver tu chay khong (12/12/2026) */
+zdt_status_t zdt_read_pos_err(uint8_t addr, int32_t *deg_x100)
+{
+    uint8_t d[8], n;
+    zdt_status_t s = zdt_cmd_read(addr, 0x37, d, &n);
+    if (s != ZDT_OK) return s;
+    if (n < 7) return ZDT_ERR_OTHER;
+    int32_t v = (int32_t)be32(&d[2]);
+    *deg_x100 = (d[1] == 0x01) ? -v : v;
+    return ZDT_OK;
+}
+
 zdt_status_t zdt_read_speed(uint8_t addr, int32_t *rpm_x10)      /* manual 5.5.11 */
 {
     uint8_t d[8], n;

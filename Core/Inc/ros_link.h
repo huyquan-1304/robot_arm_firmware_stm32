@@ -27,6 +27,12 @@
  *   0x05 CMD_PING     rong. Giu ket noi khi chua bat dong co                                 0 byte
  *   0x06 CMD_HOME     rong. Home ca tay bang cam bien (giong lenh "home" tren console,       0 byte
  *                     kem mo gripper). Chi khi dang TAT. Mat khoang 30 s
+ *   0x07 CMD_WRIST    i16 goc khop 5 (0.1 do)                                                2 byte
+ *   0x08 CMD_MOVE     T u16 ms | ta u16 ms | goc dich 4 x i32 (0.1 do)                        20 byte
+ *                     Buoc lon DRIVER TU CHAY (12/12/2026): hinh thang chung, cung toi noi sau T.
+ *                     Trong luc chay STATE co bit MOVING, CMD_JOINT chi giu ket noi va dieu khien kep.
+ *                     Toi noi: het MOVING. Bam CMD_JOINT lai khi lenh Pi trung dich (<= 1 do).
+ *                     Khong hop le: bit MOVE_REJECT, tay dung yen. Qua T + 0.8 s chua toi: dung, bao LIMIT.
  *
  * HOME BANG CAM BIEN: 2 cach
  *   - Go "home" tren console truoc khi bat node tren Pi.
@@ -56,6 +62,9 @@
 #define ROS_ST_LIMIT        (1u << 8)   /* co lenh ngoai gioi han khop, lenh do bi bo */
 #define ROS_ST_ESTOP        (1u << 9)   /* da nhan CMD_ESTOP */
 #define ROS_ST_HOMING       (1u << 10)  /* dang home theo CMD_HOME */
+#define ROS_ST_MOVING       (1u << 11)  /* CMD_MOVE: driver dang tu chay buoc lon (12/12/2026) */
+#define ROS_ST_MOVE_REJECT  (1u << 12)  /* CMD_MOVE cuoi bi tu choi (chua bat / vuot goc, toc do, gia toc).
+                                           Khong phai loi, xoa khi CMD_MOVE sau duoc nhan */
 
 void    ros_link_init(void);
 

@@ -32,8 +32,8 @@
 
 extern UART_HandleTypeDef huart1;   /* do CubeMX tao trong main.c */
 
-#define LINE_MAX 64
-#define ARG_MAX  8
+#define LINE_MAX 96
+#define ARG_MAX  12
 static char    line[LINE_MAX];
 static uint8_t line_len = 0;
 
@@ -133,8 +133,10 @@ typedef struct {
 } joint_tune_t;
 
 static const joint_tune_t tune_table[] = {
-    /* khop  do cung  Kp toc do  Ki toc do      (do ngay 2026-10-21) */
-    {  4,    3000,    25000,     60 },
+    /* khop  do cung  Kp toc do  Ki toc do
+     * 12/12/2026: Ki 60 -> 300 (het troi cham ~1 s ve dich), Kp 25000 -> 60000 (bot rung doan ha, nhac).
+     * Treo 200 g: lech 0.5-1 do. Cung voi gia toc J4 10 do/s2 trong joint.c thi het rung. */
+    {  4,    3000,    60000,    200 },
 };
 
 static void apply_tuning(void)
@@ -211,6 +213,7 @@ static void cmd_rig(int argc, char **argv)
     uint8_t store = is_store_word(argc > 3 ? argv[3] : NULL);
 
     report(store ? "Ghi va LUU he so cung" : "Ghi tam he so cung", zdt_write_stiffness(joint_get(n)->addr, v, store));
+    HAL_Delay(50);
     show_stiffness(n);
 }
 
@@ -257,10 +260,63 @@ static void cmd_pid(int argc, char **argv)
         return;
     }
     report(store ? "Ghi va LUU PID" : "Ghi tam PID", zdt_write_pid(addr, &p, store));
+    HAL_Delay(50);          /* driver can thoi gian sau lenh ghi, doc ngay thi khong tra loi */
     show_pid(n);
 }
 
 /* ------------------------------------------------------------------ */
+/* Buoc lon driver tu chay, giong het CMD_MOVE tu Pi (12/12/2026). In:
+ *   - thoi gian du kien va thuc te (toi noi = qua T, 4 khop lech <= 0.5 do, da dung han)
+ *   - sai so vong kin cua tung driver lon nhat trong luc chay (so tren OLED, do phia dong co, lenh 37)
+ *   - khop 4: so lan sai so doi dau (dao dong), sai so luc toi noi
+ * Tra ve 1 neu toi noi. Doc them 4 sai so moi 20 ms nen chi dung o console. */
+static int run_mv(const int32_t d[JOINT_COUNT])
+{
+    uint32_t ta = 0, T = joint_plan_time(d, &ta);
+    if (!T) { printf("Da o dich\r\n"); return 1; }
+    printf("Du kien %lu ms (tang toc %lu ms)\r\n", (unsigned long)T, (unsigned long)ta);
+    uint32_t t0 = HAL_GetTick();
+    joint_status_t s = joint_move_timed(d, T, ta);
+    if (s != JOINT_OK) { printf("Khong chay: %s\r\n", joint_status_str(s)); return 0; }
+    int32_t worst = 0, prev[JOINT_COUNT] = { 0 };
+    int32_t emax[JOINT_COUNT] = { 0 }, e4_last = 0;
+    int doi_dau = 0, sign4 = 0;
+    uint8_t ok = 0;
+    while (HAL_GetTick() - t0 < T + 3000u) {
+        HAL_Delay(20);
+        ok = (HAL_GetTick() - t0 >= T) ? 1 : 0;
+        worst = 0;
+        for (uint8_t n = 1; n <= JOINT_COUNT; n++) {
+            int32_t v;
+            if (joint_read(n, &v) != JOINT_OK) { ok = 0; continue; }
+            int32_t e = v - d[n - 1]; if (e < 0) e = -e;
+            int32_t m = v - prev[n - 1]; if (m < 0) m = -m;
+            prev[n - 1] = v;
+            if (e > worst) worst = e;
+            if (e > 5 || m > 1) ok = 0;
+            int32_t pe;
+            if (zdt_read_pos_err(joint_get(n)->addr, &pe) == ZDT_OK) {
+                int32_t a = pe < 0 ? -pe : pe;
+                if (a > emax[n - 1]) emax[n - 1] = a;
+                if (n == 4) {
+                    e4_last = pe;
+                    /* dem doi dau khi vuot nguong 0.05 do (bo nhieu quanh 0) */
+                    int sg = (pe > 5) ? 1 : (pe < -5) ? -1 : 0;
+                    if (sg && sign4 && sg != sign4) doi_dau++;
+                    if (sg) sign4 = sg;
+                }
+            }
+        }
+        if (ok) break;
+    }
+    printf("%s sau %lu ms, lech lon nhat ", ok ? "Toi noi" : "CHUA TOI", (unsigned long)(HAL_GetTick() - t0));
+    print_x10(worst); printf(" do\r\n");
+    printf("Sai so driver lon nhat (do, nhu OLED):");
+    for (int i = 0; i < JOINT_COUNT; i++) printf(" J%d %ld.%02ld", i + 1, (long)(emax[i] / 100), (long)(emax[i] % 100));
+    printf("\r\nKhop 4: doi dau %d lan, luc toi noi %s%ld.%02ld do\r\n", doi_dau, e4_last < 0 ? "-" : "",
+           (long)((e4_last < 0 ? -e4_last : e4_last) / 100), (long)((e4_last < 0 ? -e4_last : e4_last) % 100));
+    return ok;
+}
 
 static void cmd_scan(void)
 {
@@ -350,6 +406,8 @@ static void print_help(void)
     printf("  j <n> <do>         chay khop n toi goc tuyet doi (vd: j 2 45)\r\n");
     printf("  jr <n> <do>        chay khop n them mot goc (vd: jr 1 -10)\r\n");
     printf("  all <d1> <d2> <d3> <d4>  chay ca 4 khop cung bat dau, cung toi noi\r\n");
+    printf("  mv <d1> <d2> <d3> <d4>   nhu all nhung giong het che do ROS nhanh (CMD_MOVE), in thoi gian, sai so driver\r\n");
+    printf("  mv2 <4 goc A> <4 goc B> [lan] chay qua lai A, B de do khop 4 bam quy dao khi chinh pid / cung\r\n");
     printf("  ve0                ca 4 khop ve 0 cung luc\r\n");
     printf("  p                  doc goc thuc 4 khop\r\n");
     printf("  sp                 xem bang toc do / gioi han\r\n");
@@ -474,6 +532,30 @@ static void execute(char *cmd)
         printf("Ca 4 khop -> ");
         for (int i = 0; i < JOINT_COUNT; i++) { print_x10(d[i]); printf(i < JOINT_COUNT - 1 ? " / " : " do: "); }
         printf("%s\r\n", joint_status_str(s));
+    }
+    else if (!strcmp(c, "mv")) {
+        /* mv d1 d2 d3 d4: buoc lon DRIVER TU CHAY nhu CMD_MOVE tu Pi (12/12/2026). Xem run_mv */
+        int32_t d[JOINT_COUNT];
+        if (argc < 1 + JOINT_COUNT) { printf("Can du 4 goc. Vi du: mv 0 49 -37 12\r\n"); return; }
+        for (int i = 0; i < JOINT_COUNT; i++) d[i] = parse_x10(argv[1 + i]);
+        run_mv(d);
+    }
+    else if (!strcmp(c, "mv2")) {
+        /* mv2 <4 goc A> <4 goc B> [so lan]: chay qua lai A -> B -> A ... de do khop bam quy dao khi chinh PID */
+        int32_t A[JOINT_COUNT], B[JOINT_COUNT];
+        if (argc < 1 + 2 * JOINT_COUNT) { printf("Vi du: mv2 0 45 -40.5 4.7  0 51 -37 14.2  3\r\n"); return; }
+        for (int i = 0; i < JOINT_COUNT; i++) { A[i] = parse_x10(argv[1 + i]); B[i] = parse_x10(argv[5 + i]); }
+        int lan = (argc > 9) ? atoi(argv[9]) : 2;
+        if (lan < 1) lan = 1;
+        if (lan > 20) lan = 20;
+        for (int k = 0; k < lan; k++) {
+            printf("--- Lan %d: A ---\r\n", k + 1);
+            if (!run_mv(A)) break;
+            HAL_Delay(300);
+            printf("--- Lan %d: B ---\r\n", k + 1);
+            if (!run_mv(B)) break;
+            HAL_Delay(300);
+        }
     }
     else if (!strcmp(c, "p")) {
         cmd_positions();

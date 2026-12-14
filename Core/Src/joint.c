@@ -1,4 +1,5 @@
 #include "joint.h"
+#include <math.h>
 #include <stddef.h>
 
 /* ===================== BANG THONG SO KHOP =====================
@@ -9,17 +10,23 @@
  * Goc 0 cua moi khop = giua cam bien hanh trinh (home.c). Khop 2, 3: S_PosTDP = Disable tren driver.
  *
  *  Khop | Ti so | Gioi han (do) | Toc do khop | Gia toc khop | -> Dong co
- *   1   |  12   |  -90 .. +90   |  80 do/s    | 120 do/s2    | 160 RPM
- *   2   |  27   |  -90 .. +90   |   8 do/s    |  10 do/s2    |  36 RPM
- *   3   |  14   |  -90 .. +90   |  25 do/s    |  35 do/s2    |  58 RPM
+ *   1   |  12   |  -90 .. +90   |  80 do/s    |  60 do/s2    | 160 RPM
+ *   2   |  27   |  -90 .. +90   |  35 do/s    |  40 do/s2    | 158 RPM
+ *   3   |  14   |  -90 .. +90   |  43 do/s    |  48 do/s2    | 100 RPM
  *   4   |  1    |  -90 .. +90   |  80 do/s    | 200 do/s2    |  13 RPM
+ *
+ * 12/12/2026: J2 8 -> 35 do/s (10 -> 40 do/s2), J3 25 -> 43 do/s (35 -> 48 do/s2).
+ *   Thu console (lenh all, tu the PRE that): J2 40 do/s 45 do/s2, J3 50 do/s 57 do/s2 van em, khong rung,
+ *   khong keu, dong co J2 khong nong. Lay khoang 85 % muc da thu, chua bien cho luc cam hop, pin yeu.
+ *   Tinh tai J2 (tay duoi ngang) 3.65 N.m, dong co + hop 1:27 cho khoang 9.6 N.m.
+ *   Pi (arm_fast_proxy.py) phai dung CUNG bang nay (tham so vmax_dps, amax_dps2).
  */
 static joint_t joints[JOINT_COUNT] = {
     /* addr ratio dir   min    max   dps_x10 acc_x10 offset target */
-    {  1,   12,   +1,  -900,   900,   800,    600,    0,     0 },
-    {  2,   27,  +1,   -900,   900,    80,    100,    0,     0 },
-    {  3,   14,  +1,   -900,   900,    250,     350,    0,     0 },
-    {  4,   1,   +1,   -900,   900,    800,    2000,    0,     0 },
+    {  1,   12,   +1,  -900,   900,   800,    400,    0,     0 },
+    {  2,   27,  +1,   -900,   900,   350,    200,    0,     0 },
+    {  3,   14,  +1,   -900,   900,   430,    250,    0,     0 },
+    {  4,   1,   +1,   -900,   900,   800,    100,    0,     0 },   /* 10 do/s2 (12/12): het rung doan ha, nhac */
 };
 
 static zdt_status_t last_err = ZDT_OK;
@@ -154,6 +161,124 @@ joint_status_t joint_move_all(const int32_t deg_x10[JOINT_COUNT])
         for (int i = 0; i < JOINT_COUNT; i++) joints[i].target_x10 = deg_x10[i];
     }
     return drv(s);
+}
+
+/* ===================== CHAY THEO THOI GIAN CHO TRUOC (CMD_MOVE tu Pi, 12/12/2026) =====================
+ * Driver TU CHAY mot buoc lon: Pi gui goc dich + T + ta mot lan, khong gui tung diem nua.
+ * Hinh thang chung cho ca 4 khop: tang toc ta, chay deu T - 2 ta, giam toc ta.
+ *   v_i = d_i / (T - ta)     a_i = v_i / ta
+ * Moi khop co v, a TI LE voi quang duong d_i, nen ca 4 khop cung bat dau, cung toi noi, va duong di
+ * trong khong gian khop la duong THANG (dau kep di dung duong Pi da tinh truoc).
+ * Pi tinh T, ta theo CUNG bang toc do o tren. Lam tron giua Pi va STM32 nen cho phep vuot 5 %. */
+#ifndef JOINT_TIMED_MARGIN
+#define JOINT_TIMED_MARGIN 1.05f
+#endif
+
+/* Lam tron LEN (toc do 0.1 RPM, gia toc 1 RPM/s): khop toi noi som mot chut roi giu, khong bao gio tre */
+static uint16_t rpm_x10_up(const joint_t *j, float dps)
+{
+    float r = dps * (float)j->ratio / 6.0f * 10.0f;
+    if (r > 30000.0f) r = 30000.0f;
+    uint16_t u = (uint16_t)(r + 0.999f);
+    return u < 1u ? 1u : u;
+}
+
+static uint16_t acc_rpm_s_up(const joint_t *j, float dps2)
+{
+    float r = dps2 * (float)j->ratio / 6.0f;
+    if (r > 65535.0f) r = 65535.0f;
+    uint16_t u = (uint16_t)(r + 0.999f);
+    return u < 1u ? 1u : u;
+}
+
+/* Toc do de khop toi dich DUNG thoi diem T voi gia toc da lam tron (12/12/2026).
+ * Driver nhan gia toc theo buoc 1 RPM/s. Khop 4 truyen 1:1 nen moi buoc = 6 do/s2 o dau ra (khop 2 chi 0.22).
+ * Truoc day lam tron ca gia toc va toc do LEN mot cach doc lap: khop 4 chay truoc khop 2, 3, kep nghieng tam thoi
+ * toi 4 do (GRASP -> CARRY_F). Nay giu gia toc lam tron, tinh lai toc do tu d = v (T - v / a):
+ *   v = (a T - sqrt(a^2 T^2 - 4 a d)) / 2   (lam tron len 0.1 RPM, khong bao gio tre). Mo phong: nghieng con 1.3-1.9 do. */
+static uint16_t rpm_x10_for_time(const joint_t *j, float d, float T, uint16_t acc_rpm_s)
+{
+    float ar = (float)acc_rpm_s * 6.0f / (float)j->ratio;
+    float disc = ar * ar * T * T - 4.0f * ar * d;
+    if (disc < 0.0f) disc = 0.0f;
+    return rpm_x10_up(j, (ar * T - sqrtf(disc)) / 2.0f);
+}
+
+joint_status_t joint_move_timed(const int32_t deg_x10[JOINT_COUNT], uint32_t T_ms, uint32_t ta_ms)
+{
+    if (T_ms < 100u || T_ms > 60000u || ta_ms < 20u || 2u * ta_ms > T_ms) return JOINT_ERR_ARG;
+    const float T = (float)T_ms / 1000.0f, ta = (float)ta_ms / 1000.0f;
+    float v[JOINT_COUNT], a[JOINT_COUNT], dist[JOINT_COUNT];
+
+    /* Kiem tra het truoc, chua gui gi: mot khop vuot thi khong khop nao chay */
+    for (int i = 0; i < JOINT_COUNT; i++) {
+        joint_t *j = &joints[i];
+        if (deg_x10[i] < j->min_x10 || deg_x10[i] > j->max_x10) return JOINT_ERR_LIMIT;
+        int32_t diff = deg_x10[i] - j->target_x10;
+        float d = (float)((diff < 0) ? -diff : diff) / 10.0f;
+        dist[i] = d;
+        v[i] = d / (T - ta);
+        a[i] = v[i] / ta;
+        if (v[i] > (float)j->dps_x10 / 10.0f * JOINT_TIMED_MARGIN) return JOINT_ERR_LIMIT;
+        if (a[i] > (float)j->acc_x10 / 10.0f * JOINT_TIMED_MARGIN) return JOINT_ERR_LIMIT;
+    }
+
+    uint8_t any = 0;
+    for (int i = 0; i < JOINT_COUNT; i++) {
+        joint_t *j = &joints[i];
+        if (deg_x10[i] == j->target_x10) continue;
+        uint16_t acc = acc_rpm_s_up(j, a[i]);
+        zdt_status_t s = zdt_move_ex(j->addr, joint_to_motor(j, deg_x10[i]),
+                                     rpm_x10_for_time(j, dist[i], T, acc), acc, acc, ZDT_MOVE_ABSOLUTE, 1);
+        if (s != ZDT_OK) {
+            joint_stop_all();                      /* huy cac lenh da cho dong bo */
+            return drv(s);
+        }
+        any = 1;
+    }
+    if (!any) return JOINT_OK;
+    zdt_status_t s = zdt_sync_trigger();          /* ca 4 khop bat dau cung luc */
+    if (s == ZDT_OK) {
+        for (int i = 0; i < JOINT_COUNT; i++) joints[i].target_x10 = deg_x10[i];
+    }
+    return drv(s);
+}
+
+/* Thoi gian ngan nhat cho buoc tu dich hien tai toi deg_x10[] theo bang toc do. Dung CUNG cong thuc voi
+ * Pi (arm_fast_proxy.py) de lenh console mv giong het luc chay ROS.
+ * Voi ti le tang toc f = ta / T:  v_i = d_i / (T (1 - f)) <= vmax_i,  a_i = d_i / (f (1 - f) T^2) <= amax_i
+ *   => T >= d_i / (vmax_i (1 - f))  va  T >= sqrt(d_i / (f (1 - f) amax_i)).  Thu f = 0.10 .. 0.50, lay T nho nhat.
+ * Lam tron T, ta LEN boi 10 ms. Tra ve 0 neu khong khop nao can chay. */
+uint32_t joint_plan_time(const int32_t deg_x10[JOINT_COUNT], uint32_t *ta_ms)
+{
+    float best_T = 1e9f, best_f = 0.3f;
+    uint8_t any = 0;
+    for (int k = 10; k <= 50; k++) {
+        float f = (float)k / 100.0f, T = 0.0f;
+        for (int i = 0; i < JOINT_COUNT; i++) {
+            joint_t *j = &joints[i];
+            int32_t diff = deg_x10[i] - j->target_x10;
+            float d = (float)((diff < 0) ? -diff : diff) / 10.0f;
+            if (d <= 0.0f) continue;
+            any = 1;
+            float tv = d / ((float)j->dps_x10 / 10.0f * (1.0f - f));
+            float q  = d / (f * (1.0f - f) * ((float)j->acc_x10 / 10.0f));
+            float r = q > 0.0f ? q : 0.0f, ta;            /* sqrt bang Newton, khong can libm */
+            ta = r > 1.0f ? r : 1.0f;
+            for (int it = 0; it < 30; it++) ta = 0.5f * (ta + r / ta);
+            if (tv > T) T = tv;
+            if (ta > T) T = ta;
+        }
+        if (T < best_T) { best_T = T; best_f = f; }
+    }
+    if (!any) return 0;
+    if (best_T < 0.3f) best_T = 0.3f;
+    uint32_t T_ms = ((uint32_t)(best_T * 1000.0f) + 9u) / 10u * 10u;
+    uint32_t ta   = ((uint32_t)(best_f * (float)T_ms) + 9u) / 10u * 10u;
+    if (ta < 20u) ta = 20u;
+    if (2u * ta > T_ms) ta = T_ms / 2u;
+    if (ta_ms) *ta_ms = ta;
+    return T_ms;
 }
 
 /* He so gia toc khi streaming: gia toc lenh cho driver = acc_x10 cua khop x he so nay.

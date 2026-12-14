@@ -78,6 +78,9 @@ zdt_status_t zdt_sync_trigger(void);
 /* Doc vi tri thuc (lenh 36), ket qua theo 0.1 do */
 zdt_status_t zdt_read_position(uint8_t addr, int32_t *deg_x10);
 
+/* Sai so vi tri cua vong kin driver (manual 5.5.14), 0.01 do phia dong co, co dau (giong OLED) */
+zdt_status_t zdt_read_pos_err(uint8_t addr, int32_t *deg_x100);
+
 /* Doc toc do thuc (lenh 35), ket qua theo 0.1 RPM */
 zdt_status_t zdt_read_speed(uint8_t addr, int32_t *rpm_x10);
 
