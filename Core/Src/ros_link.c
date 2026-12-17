@@ -23,7 +23,7 @@ extern UART_HandleTypeDef huart1;   /* do CubeMX tao trong main.c */
 /* ===================== THONG SO ===================== */
 #define ROS_CYCLE_MS         20u     /* chu ky gui lenh / doc vi tri / gui STATE (50 Hz) */
 #define ROS_WATCHDOG_MS     200u     /* dang chay ma qua lau khong co CMD_JOINT thi dung */
-#define ROS_MODE_TIMEOUT_MS 1000u    /* qua lau khong co goi nao thi tro lai console */
+#define ROS_MODE_TIMEOUT_MS 3000u    /* qua lau khong co goi nao thi tro lai console */
 
 /* ===================== GIAO THUC ===================== */
 #define HDR0 0xAAu
