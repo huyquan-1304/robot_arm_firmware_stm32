@@ -270,13 +270,16 @@ static void cmd_pid(int argc, char **argv)
  *   - sai so vong kin cua tung driver lon nhat trong luc chay (so tren OLED, do phia dong co, lenh 37)
  *   - khop 4: so lan sai so doi dau (dao dong), sai so luc toi noi
  * Tra ve 1 neu toi noi. Doc them 4 sai so moi 20 ms nen chi dung o console. */
+static float mv_tl_giam = 2.0f;   /* 17/12/2026: giam toc dai gap may lan tang toc (lenh tg), giong ty_le_giam cua Pi */
+
 static int run_mv(const int32_t d[JOINT_COUNT])
 {
-    uint32_t ta = 0, T = joint_plan_time(d, &ta);
+    uint32_t ta = 0, td = 0, T = joint_plan_time2(d, mv_tl_giam, &ta, &td);
     if (!T) { printf("Da o dich\r\n"); return 1; }
-    printf("Du kien %lu ms (tang toc %lu ms)\r\n", (unsigned long)T, (unsigned long)ta);
+    printf("Du kien %lu ms (tang toc %lu ms, giam toc %lu ms)\r\n", (unsigned long)T, (unsigned long)ta,
+           (unsigned long)td);
     uint32_t t0 = HAL_GetTick();
-    joint_status_t s = joint_move_timed(d, T, ta);
+    joint_status_t s = joint_move_timed2(d, T, ta, td);
     if (s != JOINT_OK) { printf("Khong chay: %s\r\n", joint_status_str(s)); return 0; }
     int32_t worst = 0, prev[JOINT_COUNT] = { 0 };
     int32_t emax[JOINT_COUNT] = { 0 }, e4_last = 0;
@@ -408,6 +411,7 @@ static void print_help(void)
     printf("  all <d1> <d2> <d3> <d4>  chay ca 4 khop cung bat dau, cung toi noi\r\n");
     printf("  mv <d1> <d2> <d3> <d4>   nhu all nhung giong het che do ROS nhanh (CMD_MOVE), in thoi gian, sai so driver\r\n");
     printf("  mv2 <4 goc A> <4 goc B> [lan] chay qua lai A, B de do khop 4 bam quy dao khi chinh pid / cung\r\n");
+    printf("  tg [r]             mv: giam toc dai gap r lan tang toc (1..4, mac dinh 2)\r\n");
     printf("  ve0                ca 4 khop ve 0 cung luc\r\n");
     printf("  p                  doc goc thuc 4 khop\r\n");
     printf("  sp                 xem bang toc do / gioi han\r\n");
@@ -539,6 +543,15 @@ static void execute(char *cmd)
         if (argc < 1 + JOINT_COUNT) { printf("Can du 4 goc. Vi du: mv 0 49 -37 12\r\n"); return; }
         for (int i = 0; i < JOINT_COUNT; i++) d[i] = parse_x10(argv[1 + i]);
         run_mv(d);
+    }
+    else if (!strcmp(c, "tg")) {
+        /* tg [r]: giam toc dai gap r lan tang toc cho mv / mv2 (1 = hinh thang deu nhu 12/12) */
+        if (a1) {
+            float r = (float)parse_x10(a1) / 10.0f;
+            if (r < 1.0f || r > 4.0f) { printf("r phai trong 1..4\r\n"); return; }
+            mv_tl_giam = r;
+        }
+        printf("mv: giam toc dai gap "); print_x10((int32_t)(mv_tl_giam * 10.0f + 0.5f)); printf(" lan tang toc\r\n");
     }
     else if (!strcmp(c, "mv2")) {
         /* mv2 <4 goc A> <4 goc B> [so lan]: chay qua lai A -> B -> A ... de do khop bam quy dao khi chinh PID */

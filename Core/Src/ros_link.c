@@ -22,7 +22,7 @@ extern UART_HandleTypeDef huart1;   /* do CubeMX tao trong main.c */
 
 /* ===================== THONG SO ===================== */
 #define ROS_CYCLE_MS         20u     /* chu ky gui lenh / doc vi tri / gui STATE (50 Hz) */
-#define ROS_WATCHDOG_MS     200u     /* dang chay ma qua lau khong co CMD_JOINT thi dung */
+#define ROS_WATCHDOG_MS     500u     /* dang chay ma qua lau khong co CMD_JOINT thi dung */
 #define ROS_MODE_TIMEOUT_MS 3000u    /* qua lau khong co goi nao thi tro lai console */
 
 /* ===================== GIAO THUC ===================== */
@@ -42,6 +42,7 @@ extern UART_HandleTypeDef huart1;   /* do CubeMX tao trong main.c */
 #define LEN_CMD_JOINT  20u
 #define LEN_CMD_WRIST  2u
 #define LEN_CMD_MOVE   20u
+#define LEN_CMD_MOVE2  22u     /* 17/12/2026: T u16 | ta u16 | td u16 (giam toc rieng) | 4 x i32 */
 #define LEN_STATE      23u
 #define MAX_PAYLOAD    32u
 
@@ -108,7 +109,7 @@ static uint8_t  can_fail_streak = 0;
 #define ROS_MOVE_RESUME_X10  10     /* 1.0 do */
 #define ROS_MOVE_SLACK_MS   800u
 static uint8_t  move_req = 0;
-static uint16_t move_T_ms = 0, move_ta_ms = 0;
+static uint16_t move_T_ms = 0, move_ta_ms = 0, move_td_ms = 0;
 static int32_t  move_req_x10[JOINT_COUNT];
 static uint8_t  move_active = 0;       /* driver dang tu chay */
 static uint8_t  move_hold = 0;         /* da toi, cho lenh Pi trung dich */
@@ -292,10 +293,18 @@ static void handle_frame(uint8_t type, const uint8_t *p, uint8_t len)
         break;
     case T_CMD_MOVE:
         /* Chay o ros_link_task (gui CAN), o day chi ghi lai */
-        if (len != LEN_CMD_MOVE) return;
-        move_T_ms  = get_u16(&p[0]);
-        move_ta_ms = get_u16(&p[2]);
-        for (int i = 0; i < JOINT_COUNT; i++) move_req_x10[i] = get_i32(&p[4 + 4 * i]);
+        if (len == LEN_CMD_MOVE) {                /* ban 12/12: giam toc = tang toc */
+            move_T_ms  = get_u16(&p[0]);
+            move_ta_ms = move_td_ms = get_u16(&p[2]);
+            for (int i = 0; i < JOINT_COUNT; i++) move_req_x10[i] = get_i32(&p[4 + 4 * i]);
+        } else if (len == LEN_CMD_MOVE2) {        /* 17/12: giam toc rieng */
+            move_T_ms  = get_u16(&p[0]);
+            move_ta_ms = get_u16(&p[2]);
+            move_td_ms = get_u16(&p[4]);
+            for (int i = 0; i < JOINT_COUNT; i++) move_req_x10[i] = get_i32(&p[6 + 4 * i]);
+        } else {
+            return;
+        }
         move_req = 1;
         break;
     case T_CMD_WRIST:
@@ -459,7 +468,7 @@ void ros_link_task(void)
         if (!enabled || homing || (status & ROS_ST_NOT_HOMED)) {
             status |= ROS_ST_MOVE_REJECT;
         } else {
-            joint_status_t s = joint_move_timed(move_req_x10, move_T_ms, move_ta_ms);
+            joint_status_t s = joint_move_timed2(move_req_x10, move_T_ms, move_ta_ms, move_td_ms);
             if (s == JOINT_OK) {
                 for (int i = 0; i < JOINT_COUNT; i++) move_target[i] = move_req_x10[i];
                 move_active   = 1;

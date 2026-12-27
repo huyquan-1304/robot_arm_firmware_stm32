@@ -54,9 +54,16 @@ joint_status_t joint_move_all(const int32_t deg_x10[JOINT_COUNT]);
  * T_ms 100..60000, ta_ms >= 20, 2 ta_ms <= T_ms, sai thi JOINT_ERR_ARG. */
 joint_status_t joint_move_timed(const int32_t deg_x10[JOINT_COUNT], uint32_t T_ms, uint32_t ta_ms);
 
+/* 17/12/2026: nhu joint_move_timed nhung tang toc ta_ms, giam toc td_ms RIENG (hinh thang lech).
+ * td > ta: chay nhanh, toi dich em (giam toc nhe). ta, td >= 20, ta + td <= T. */
+joint_status_t joint_move_timed2(const int32_t deg_x10[JOINT_COUNT], uint32_t T_ms, uint32_t ta_ms, uint32_t td_ms);
+
 /* Thoi gian ngan nhat (ms) cho buoc tu dich hien tai toi deg_x10[] theo bang toc do, va ta tuong ung.
  * Cung cong thuc voi Pi (arm_fast_proxy.py). 0 = khong khop nao can chay. */
 uint32_t       joint_plan_time(const int32_t deg_x10[JOINT_COUNT], uint32_t *ta_ms);
+
+/* 17/12/2026: nhu joint_plan_time, giam toc dai gap r lan tang toc (r 1..4). Tra ve T, ghi ta, td (ms) */
+uint32_t       joint_plan_time2(const int32_t deg_x10[JOINT_COUNT], float r, uint32_t *ta_ms, uint32_t *td_ms);
 
 /* Doc goc thuc cua khop (0.1 do) tu encoder */
 joint_status_t joint_read(uint8_t n, int32_t *deg_x10);
